@@ -34,7 +34,7 @@ export async function GET() {
   const { userId } = await auth();
   const user = await currentUser();
 
-  const configuredAdminEmails = (process.env.CLERK_ADMIN_EMAILS || "thedeveloper.shruti@gmail.com")
+  const configuredAdminEmails = (process.env.CLERK_ADMIN_EMAILS || "")
     .split(",")
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean);
@@ -51,11 +51,6 @@ export async function GET() {
     return Response.json(
       {
         error: "Unauthorized. Sign in with an allowed admin Clerk account.",
-        debug: {
-          userId,
-          configuredAdminEmails,
-          configuredAdminUserId,
-        },
       },
       { status: 401 }
     );

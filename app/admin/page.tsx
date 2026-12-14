@@ -32,16 +32,7 @@ export default function AdminDashboard() {
   useEffect(() => {
     if (!isLoaded) return;
 
-    const configuredAdminEmails = (process.env.NEXT_PUBLIC_CLERK_ADMIN_EMAILS || "thedeveloper.shruti@gmail.com")
-      .split(",")
-      .map((email) => email.trim().toLowerCase())
-      .filter(Boolean);
-
-    const isAdmin = user?.emailAddresses?.some(({ emailAddress }) =>
-      configuredAdminEmails.includes(emailAddress.toLowerCase())
-    );
-
-    if (!user || !isAdmin) {
+    if (!user) {
       router.push("/");
       return;
     }
@@ -52,6 +43,13 @@ export default function AdminDashboard() {
   const fetchStats = async () => {
     try {
       const response = await fetch("/api/admin/stats");
+
+      // The server decides who is an admin; the browser never gets the list.
+      if (response.status === 401) {
+        router.push("/");
+        return;
+      }
+
       const data = await response.json().catch(() => null);
 
       if (!response.ok) {
@@ -59,9 +57,9 @@ export default function AdminDashboard() {
       }
 
       setStats(data);
+      setIsLoading(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error");
-    } finally {
       setIsLoading(false);
     }
   };
