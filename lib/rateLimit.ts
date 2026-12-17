@@ -19,8 +19,9 @@ async function countCalls(windowMs: number, userId?: string) {
     .gte("created_at", new Date(Date.now() - windowMs).toISOString());
   if (userId) query = query.eq("user_id", userId);
   const { count, error } = await query;
-  if (error) throw new Error(`usage count: ${error.message.slice(0, 200)}`);
-  return count ?? 0;
+  // A failed count request has no body, so supabase-js can return neither count nor error: fail closed.
+  if (error || count === null) throw new Error(`usage count failed: ${error?.message.slice(0, 200) ?? "no count returned"}`);
+  return count;
 }
 
 /**
