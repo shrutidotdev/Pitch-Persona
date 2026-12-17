@@ -47,3 +47,5 @@ node_modules/
 
 
 INTERVIEW_SCRIPT.md
+!.env.example
+.clerk/
