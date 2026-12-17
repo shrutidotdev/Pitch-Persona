@@ -1,12 +1,11 @@
 "use client";
 
 import { Input } from "@/components/ui/input";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Send, Loader, Copy, RefreshCw, ArrowLeft, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { storageKey } from "@/lib/chat";
 import { Persona } from "@/app/types/persona";
 import { ScoreResponse } from "@/app/types/scorecard";
 import { Scorecard } from "./Scorecard";
@@ -59,24 +58,30 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
   const [isGeneratingFollowups, setIsGeneratingFollowups] = useState(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(storageKey(persona.slug));
-      if (saved) setMessages(JSON.parse(saved));
-    } catch {
-      localStorage.removeItem(storageKey(persona.slug));
-    }
-    setIsHydrated(true);
-  }, [persona.slug]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
 
+  // Load this persona's latest conversation from the database, so history follows the user across devices.
   useEffect(() => {
-    if (!isHydrated) return;
-    if (messages.length === 0) {
-      localStorage.removeItem(storageKey(persona.slug));
-    } else {
-      localStorage.setItem(storageKey(persona.slug), JSON.stringify(messages));
-    }
-  }, [messages, persona.slug, isHydrated]);
+    let cancelled = false;
+    fetch(`/api/sessions?persona=${encodeURIComponent(persona.slug)}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data) => {
+        if (cancelled) return;
+        setSessionId(data.sessionId);
+        setMessages(data.messages);
+        setScorecard(data.scorecard);
+      })
+      .catch((error) => {
+        console.error("Load history error:", error);
+        toast.error("Couldn't load your previous conversation");
+      })
+      .finally(() => {
+        if (!cancelled) setIsHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [persona.slug]);
 
   const scrollToBottom = () => {
     if (contentRef.current) {
@@ -88,66 +93,49 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
     scrollToBottom();
   }, [messages]);
 
-  const streamResponse = useCallback(
-    async (conversationHistory: Message[]) => {
-      const apiMessages = conversationHistory.map(({ role, content }) => ({
-        role,
-        content,
-      }));
+  // The server owns the history: we send only the new message (or which one to regenerate).
+  const streamResponse = async (request: { content: string } | { regenerateFrom: string }) => {
+    const response = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ persona: persona.slug, sessionId, ...request }),
+    });
 
-      const response = await fetch("/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          persona: persona.slug,
-          messages: apiMessages,
-        }),
-      });
+    if (!response.ok) {
+      const { error } = await response.json().catch(() => ({}));
+      throw new Error(error || "Failed to get response");
+    }
 
-      if (!response.ok) throw new Error("Failed to get response");
+    // Swap our temporary ids for the real database ids, so "regenerate" can point at them later.
+    const newSessionId = response.headers.get("X-Session-Id")!;
+    const userMessageId = response.headers.get("X-User-Message-Id");
+    const assistantId = response.headers.get("X-Assistant-Message-Id") ?? Date.now().toString();
+    setSessionId(newSessionId);
+    setMessages((prev) => [
+      ...prev.map((m, i) =>
+        userMessageId && i === prev.length - 1 && m.role === "user" ? { ...m, id: userMessageId } : m
+      ),
+      { role: "assistant", content: "", id: assistantId },
+    ]);
 
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder();
-      let assistantMessage = "";
+    const reader = response.body?.getReader();
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    let assistantMessage = "";
 
-      if (reader) {
-        const tempId = Date.now().toString();
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: "", id: tempId },
-        ]);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+      // stream: true keeps emoji and accented letters intact when they're split across chunks.
+      assistantMessage += decoder.decode(value, { stream: true });
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantId ? { ...m, content: assistantMessage } : m))
+      );
+    }
 
-          assistantMessage += decoder.decode(value);
-
-          setMessages((prev) => {
-            const updated = [...prev];
-            const lastIndex = updated.length - 1;
-            if (updated[lastIndex].id === tempId) {
-              updated[lastIndex] = {
-                ...updated[lastIndex],
-                content: assistantMessage,
-              };
-            }
-            return updated;
-          });
-        }
-
-        // Generate followup questions after streaming completes
-        const updatedHistory = [...conversationHistory];
-        updatedHistory.push({
-          role: "assistant",
-          content: assistantMessage,
-          id: tempId,
-        });
-        await generateFollowupQuestions();
-      }
-    },
-    [persona.slug]
-  );
+    await generateFollowupQuestions(newSessionId);
+  };
 
   const sendMessage = async (content: string) => {
     if (!content.trim() || isLoading) return;
@@ -158,20 +146,19 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
       id: Date.now().toString(),
     };
 
-    const updatedHistory = [...messages, userMessage];
-    setMessages(updatedHistory);
+    setMessages((prev) => [...prev, userMessage]);
     setInput("");
     setIsLoading(true);
 
     try {
-      await streamResponse(updatedHistory);
+      await streamResponse({ content: userMessage.content });
     } catch (error) {
       console.error("Error:", error);
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
-          content: "Sorry, I encountered an error. Please try again.",
+          content: error instanceof Error ? error.message : "Sorry, I encountered an error. Please try again.",
           id: Date.now().toString(),
         },
       ]);
@@ -185,11 +172,10 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
     if (userMessage.role !== "user") return;
 
     setIsLoading(true);
-    const historyUpToUser = messages.slice(0, messageIndex + 1);
-    setMessages(historyUpToUser);
+    setMessages(messages.slice(0, messageIndex + 1));
 
     try {
-      await streamResponse(historyUpToUser);
+      await streamResponse({ regenerateFrom: userMessage.id });
     } catch (error) {
       console.error("Error:", error);
       setMessages((prev) => [
@@ -221,7 +207,7 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
   };
 
   const scorePitch = async () => {
-    if (messages.length < 2) {
+    if (messages.length < 2 || !sessionId) {
       toast.error("Have a longer conversation before scoring");
       return;
     }
@@ -231,12 +217,7 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
       const response = await fetch("/api/score-pitch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: messages.map(({ role, content }) => ({
-            role,
-            content,
-          })),
-        }),
+        body: JSON.stringify({ sessionId }),
       });
 
       if (!response.ok) throw new Error("Failed to score pitch");
@@ -252,20 +233,14 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
     }
   };
 
-  const generateFollowupQuestions = async () => {
-    if (messages.length < 2) return;
-
+  // Takes the id explicitly: right after the first message, the sessionId state hasn't updated yet.
+  const generateFollowupQuestions = async (forSessionId: string) => {
     setIsGeneratingFollowups(true);
     try {
       const response = await fetch("/api/followup-questions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: messages.map(({ role, content }) => ({
-            role,
-            content,
-          })),
-        }),
+        body: JSON.stringify({ sessionId: forSessionId }),
       });
 
       if (!response.ok) throw new Error("Failed to generate questions");
@@ -281,10 +256,12 @@ const ChatInterface = ({ persona }: ChatInterfaceProps) => {
   };
 
   const handleClearChat = () => {
+    // Starts a fresh session on the next message; the old conversation stays saved.
+    setSessionId(null);
     setMessages([]);
     setFollowupQuestions([]);
-    localStorage.removeItem(storageKey(persona.slug));
-    toast.success("Conversation cleared");
+    setScorecard(null);
+    toast.success("New conversation started");
   };
 
   if (!isHydrated) {
