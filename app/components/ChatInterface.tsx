@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence, MotionConfig } from "framer-motion";
 import { Send, Loader, Copy, RefreshCw, Zap, Menu, Volume2, VolumeX, Check, CheckCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -10,6 +10,7 @@ import { ScoreResponse } from "@/app/types/scorecard";
 import type { SessionSummary } from "@/lib/sessions";
 import { MAX_MESSAGE_CHARS } from "@/lib/chat";
 import { askNotificationPermission, isMuted, notifyReply, playTone, setMuted } from "@/lib/notify";
+import { normalizeLines, parseInline } from "@/lib/format";
 import { Scorecard } from "./Scorecard";
 import { ChatSidebar, overallScore } from "./ChatSidebar";
 
@@ -44,6 +45,25 @@ function dayLabel(iso: string) {
   if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
   return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
 }
+
+/** Message text with **bold**, *italic*, `code` and bullets rendered; built from React elements, never raw HTML. */
+const FormattedText = ({ text }: { text: string }) =>
+  normalizeLines(text).map((line, i) => (
+    <Fragment key={i}>
+      {i > 0 && "\n"}
+      {parseInline(line).map((span, j) =>
+        span.bold ? (
+          <strong key={j} className="font-semibold">{span.text}</strong>
+        ) : span.code ? (
+          <code key={j} className="rounded bg-black/30 px-1 font-mono text-[13px]">{span.text}</code>
+        ) : span.italic ? (
+          <em key={j}>{span.text}</em>
+        ) : (
+          span.text
+        )
+      )}
+    </Fragment>
+  ));
 
 const TypingDots = () => (
   <div className="flex justify-start" aria-label="typing">
@@ -260,7 +280,10 @@ const ChatInterface = ({ persona }: { persona: Persona }) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionId }),
       });
-      if (!response.ok) throw new Error("Failed to score pitch");
+      if (!response.ok) {
+        const { error } = await response.json().catch(() => ({}));
+        throw new Error(error || "Failed to score pitch. Try again.");
+      }
 
       const { data } = await response.json();
       setScorecard(data);
@@ -271,7 +294,7 @@ const ChatInterface = ({ persona }: { persona: Persona }) => {
       toast.success("Pitch scored!");
     } catch (error) {
       console.error("Scoring error:", error);
-      toast.error("Failed to score pitch. Try again.");
+      toast.error(error instanceof Error ? error.message : "Failed to score pitch. Try again.");
     } finally {
       setIsScoring(false);
     }
@@ -483,7 +506,9 @@ const ChatInterface = ({ persona }: { persona: Persona }) => {
                                 }`}
                               />
                             )}
-                            <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{message.content}</p>
+                            <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
+                              <FormattedText text={message.content} />
+                            </p>
                             <div
                               className={`-mb-0.5 mt-0.5 flex items-center justify-end gap-1 text-[11px] ${
                                 isUser ? "text-black/60" : "text-neutral-400"
