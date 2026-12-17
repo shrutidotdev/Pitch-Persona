@@ -53,3 +53,17 @@ alter table public.users      enable row level security;
 alter table public.sessions   enable row level security;
 alter table public.messages   enable row level security;
 alter table public.scorecards enable row level security;
+
+-- One row per successful AI call (chat reply, follow-up questions, score). Quotas count these rows:
+-- per user per hour, per user per day, and for the whole app per day (free tiers cap the app, not each user).
+create table if not exists public.ai_usage (
+  id          bigint generated always as identity primary key,
+  user_id     text not null references public.users(id) on delete cascade,
+  kind        text not null check (kind in ('chat', 'followup', 'score')),
+  provider    text,
+  model       text,
+  created_at  timestamptz not null default now()
+);
+create index if not exists ai_usage_user_recent_idx on public.ai_usage (user_id, created_at desc);
+create index if not exists ai_usage_recent_idx on public.ai_usage (created_at desc);
+alter table public.ai_usage enable row level security;

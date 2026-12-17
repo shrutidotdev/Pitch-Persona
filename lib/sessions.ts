@@ -6,10 +6,12 @@ import type { ScoreResponse } from "@/app/types/scorecard";
 
 export interface StoredMessage extends ChatMessage {
   id: string;
+  created_at: string;
 }
 
 function check<T>(res: { data: T; error: { message: string } | null }, what: string): T {
-  if (res.error) throw new Error(`${what}: ${res.error.message}`);
+  // Cut long messages: an unreachable Supabase answers with a whole HTML error page.
+  if (res.error) throw new Error(`${what}: ${res.error.message.slice(0, 300)}`);
   return res.data;
 }
 
@@ -55,7 +57,7 @@ export async function createSession(userId: string, personaSlug: string, title: 
 
 export async function getMessages(sessionId: string): Promise<StoredMessage[]> {
   return must(
-    await db.from("messages").select("id, role, content").eq("session_id", sessionId).order("created_at"),
+    await db.from("messages").select("id, role, content, created_at").eq("session_id", sessionId).order("created_at"),
     "load messages"
   );
 }
@@ -107,27 +109,36 @@ export async function saveScorecard(sessionId: string, scores: ScoreResponse, pr
   check(await db.from("scorecards").insert({ session_id: sessionId, scores, provider, model }), "save scorecard");
 }
 
-/** The user's most recent conversation with this persona, with its messages and latest scorecard. */
-export async function loadLatestSession(userId: string, personaSlug: string) {
-  const session = check(
+export interface SessionSummary {
+  id: string;
+  title: string | null;
+  updated_at: string;
+  scorecards: { scores: ScoreResponse; created_at: string }[]; // oldest first
+}
+
+/** The user's conversations with this persona, newest first, each with its scorecards (for the sidebar and chart). */
+export async function listSessions(userId: string, personaSlug: string): Promise<SessionSummary[]> {
+  return must(
     await db
       .from("sessions")
-      .select("id")
+      .select("id, title, updated_at, scorecards(scores, created_at)")
       .eq("user_id", userId)
       .eq("persona_slug", personaSlug)
       .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    "load session"
+      .order("created_at", { referencedTable: "scorecards" })
+      .limit(50),
+    "list sessions"
   );
-  if (!session) return { sessionId: null, messages: [], scorecard: null };
+}
 
+/** One conversation's messages and latest scorecard. Check ownership before calling. */
+export async function loadSession(sessionId: string) {
   const [messages, card] = await Promise.all([
-    getMessages(session.id),
-    db.from("scorecards").select("scores").eq("session_id", session.id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    getMessages(sessionId),
+    db.from("scorecards").select("scores").eq("session_id", sessionId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
   return {
-    sessionId: session.id as string,
+    sessionId,
     messages,
     scorecard: (check(card, "load scorecard")?.scores ?? null) as ScoreResponse | null,
   };

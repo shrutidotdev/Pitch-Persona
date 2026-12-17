@@ -5,6 +5,7 @@ import { generateJSON } from "@/lib/ai/generate";
 import { ScoreSchema } from "@/lib/ai/schemas";
 import { trimMessages } from "@/lib/chat";
 import { getMessages, getOwnedSession, saveScorecard } from "@/lib/sessions";
+import { checkQuota, recordUsage } from "@/lib/rateLimit";
 
 const SCORING_PROMPT = `You are an expert pitch coach evaluating startup pitches. Analyze the following pitch conversation and score it across 5 key dimensions on a scale of 1-10.
 
@@ -49,6 +50,8 @@ export async function POST(req: NextRequest) {
     if (!(await getOwnedSession(sessionId, userId))) {
       return Response.json({ error: "Conversation not found" }, { status: 404 });
     }
+    const overQuota = await checkQuota(userId);
+    if (overQuota) return Response.json({ error: overQuota }, { status: 429 });
 
     const messages = trimMessages(await getMessages(sessionId), MAX_SCORED_MESSAGES);
     if (messages.length === 0) {
@@ -76,6 +79,7 @@ export async function POST(req: NextRequest) {
     await saveScorecard(sessionId, data, provider, model).catch((error) =>
       console.error("Could not save scorecard:", error)
     );
+    await recordUsage(userId, "score", provider, model);
 
     return Response.json({
       success: true,

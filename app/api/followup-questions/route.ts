@@ -5,6 +5,7 @@ import { generateJSON } from "@/lib/ai/generate";
 import { FollowupSchema } from "@/lib/ai/schemas";
 import { trimMessages } from "@/lib/chat";
 import { getMessages, getOwnedSession } from "@/lib/sessions";
+import { checkQuota, recordUsage } from "@/lib/rateLimit";
 
 const FOLLOWUP_PROMPT = `You are a helpful pitch coach. Based on the conversation so far, generate 3 insightful follow-up questions the user might want to ask next.
 
@@ -36,13 +37,16 @@ export async function POST(req: NextRequest) {
     if (!(await getOwnedSession(parsed.data.sessionId, userId))) {
       return Response.json({ error: "Conversation not found" }, { status: 404 });
     }
+    // Follow-ups are a nice-to-have: when the user is over quota, the UI just shows none.
+    const overQuota = await checkQuota(userId);
+    if (overQuota) return Response.json({ error: overQuota }, { status: 429 });
 
     const messages = trimMessages(await getMessages(parsed.data.sessionId));
     if (messages.length < 2) {
       return Response.json({ error: "At least 2 messages required" }, { status: 400 });
     }
 
-    const { data } = await generateJSON(
+    const { data, provider, model } = await generateJSON(
       {
         messages: [
           { role: "system", content: FOLLOWUP_PROMPT },
@@ -54,6 +58,7 @@ export async function POST(req: NextRequest) {
       FollowupSchema
     );
 
+    await recordUsage(userId, "followup", provider, model);
     return Response.json({ success: true, questions: data.questions });
   } catch (error) {
     console.error("Followup questions error:", error);

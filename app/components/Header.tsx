@@ -24,7 +24,8 @@ const btnVariants: Variants = {
 export default function Header() {
   const pathname = usePathname();
 
-  if (pathname?.startsWith("/sign-in") || pathname?.startsWith("/sign-up")) {
+  // Chat pages are a full-screen app with their own header.
+  if (pathname?.startsWith("/sign-in") || pathname?.startsWith("/sign-up") || pathname?.startsWith("/chat")) {
     return null;
   }
 
