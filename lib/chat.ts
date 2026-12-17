@@ -3,17 +3,13 @@ export interface ChatMessage {
   content: string;
 }
 
-/** Keep the last N messages so we stay within OpenAI's context window. */
-const MAX_HISTORY_MESSAGES = 20;
+/** Longest message a user may send; stops one paste from filling the model's context window. */
+export const MAX_MESSAGE_CHARS = 4000;
 
-export function trimMessages(messages: ChatMessage[]): ChatMessage[] {
+/** Keep only the last N messages so the prompt stays inside the model's context window and token budget. */
+export function trimMessages<T extends ChatMessage>(messages: T[], max = 20): T[] {
   const valid = messages.filter(
     (m) => m.content.trim() && (m.role === "user" || m.role === "assistant")
   );
-  if (valid.length <= MAX_HISTORY_MESSAGES) return valid;
-  return valid.slice(-MAX_HISTORY_MESSAGES);
-}
-
-export function storageKey(personaSlug: string): string {
-  return `pitch-persona:${personaSlug}`;
+  return valid.slice(-max);
 }
