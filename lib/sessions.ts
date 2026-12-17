@@ -13,6 +13,13 @@ function check<T>(res: { data: T; error: { message: string } | null }, what: str
   return res.data;
 }
 
+/** Like check, for queries that always return data when they succeed (.single(), lists). */
+function must<T>(res: { data: T; error: { message: string } | null }, what: string): NonNullable<T> {
+  const data = check(res, what);
+  if (data == null) throw new Error(`${what}: no data returned`);
+  return data;
+}
+
 /** The webhook normally creates the user row; this covers local dev (Clerk can't reach localhost) and missed webhooks. */
 export async function ensureUser(userId: string) {
   const user = await currentUser();
@@ -39,7 +46,7 @@ export async function getOwnedSession(sessionId: string, userId: string) {
 }
 
 export async function createSession(userId: string, personaSlug: string, title: string) {
-  const row = check(
+  const row = must(
     await db.from("sessions").insert({ user_id: userId, persona_slug: personaSlug, title }).select("id").single(),
     "create session"
   );
@@ -47,7 +54,7 @@ export async function createSession(userId: string, personaSlug: string, title: 
 }
 
 export async function getMessages(sessionId: string): Promise<StoredMessage[]> {
-  return check(
+  return must(
     await db.from("messages").select("id, role, content").eq("session_id", sessionId).order("created_at"),
     "load messages"
   );
@@ -62,7 +69,7 @@ export async function addMessage(m: {
   provider?: string;
   model?: string;
 }) {
-  const row = check(
+  const row = must(
     await db
       .from("messages")
       .insert({

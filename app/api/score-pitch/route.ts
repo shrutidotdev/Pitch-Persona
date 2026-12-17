@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
-import OpenAI from "openai";
-
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+import { auth } from "@clerk/nextjs/server";
+import { z } from "zod";
+import { generateJSON } from "@/lib/ai/generate";
+import { ScoreSchema } from "@/lib/ai/schemas";
+import { trimMessages } from "@/lib/chat";
+import { getMessages, getOwnedSession, saveScorecard } from "@/lib/sessions";
 
 const SCORING_PROMPT = `You are an expert pitch coach evaluating startup pitches. Analyze the following pitch conversation and score it across 5 key dimensions on a scale of 1-10.
 
@@ -29,58 +32,58 @@ Return ONLY valid JSON with this exact structure (no markdown, no backticks):
   }
 }`;
 
-interface ChatMessage {
-  role: "user" | "assistant";
-  content: string;
-}
+// Scoring sees more of the conversation than chat replies do, but is still capped to fit the context window.
+const MAX_SCORED_MESSAGES = 50;
+
+const Body = z.object({ sessionId: z.uuid() });
 
 export async function POST(req: NextRequest) {
-  try {
-    const { messages } = await req.json();
+  const { userId } = await auth();
+  if (!userId) return Response.json({ error: "Sign in first" }, { status: 401 });
 
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return Response.json(
-        { error: "Messages array required" },
-        { status: 400 }
-      );
+  const parsed = Body.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return Response.json({ error: "sessionId required" }, { status: 400 });
+  const { sessionId } = parsed.data;
+
+  try {
+    if (!(await getOwnedSession(sessionId, userId))) {
+      return Response.json({ error: "Conversation not found" }, { status: 404 });
+    }
+
+    const messages = trimMessages(await getMessages(sessionId), MAX_SCORED_MESSAGES);
+    if (messages.length === 0) {
+      return Response.json({ error: "Messages array required" }, { status: 400 });
     }
 
     // Build conversation context
     const conversationText = messages
-      .map((m: ChatMessage) => `${m.role === "user" ? "Pitcher" : "Coach"}: ${m.content}`)
+      .map((m) => `${m.role === "user" ? "Pitcher" : "Coach"}: ${m.content}`)
       .join("\n\n");
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      messages: [
-        { role: "system", content: SCORING_PROMPT },
-        {
-          role: "user",
-          content: `Here's the pitch conversation:\n\n${conversationText}`,
-        },
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.7,
-      max_tokens: 500,
-    });
+    const { data, provider, model } = await generateJSON(
+      {
+        messages: [
+          { role: "system", content: SCORING_PROMPT },
+          { role: "user", content: `Here's the pitch conversation:\n\n${conversationText}` },
+        ],
+        temperature: 0.7,
+        maxTokens: 500,
+      },
+      ScoreSchema
+    );
 
-    const content = response.choices[0].message.content;
-    if (!content) {
-      return Response.json({ error: "No response from OpenAI" }, { status: 500 });
-    }
-
-    const scoreData = JSON.parse(content);
+    // The user still gets their score if saving it fails.
+    await saveScorecard(sessionId, data, provider, model).catch((error) =>
+      console.error("Could not save scorecard:", error)
+    );
 
     return Response.json({
       success: true,
-      data: scoreData,
+      data,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
     console.error("Score API Error:", error);
-    return Response.json(
-      { error: "Failed to score pitch" },
-      { status: 500 }
-    );
+    return Response.json({ error: "Failed to score pitch" }, { status: 500 });
   }
 }
