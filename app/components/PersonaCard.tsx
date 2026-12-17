@@ -59,7 +59,7 @@ function PersonaCard({
       {/* Top section: traits + name + index */}
       <div className="relative z-10 flex items-start justify-between mb-3">
         <span className="font-mono text-[7px] uppercase tracking-widest text-white">
-          [{persona.traits}]
+          [{persona.traits.join(" · ")}]
         </span>
         <span
           className={cn(
