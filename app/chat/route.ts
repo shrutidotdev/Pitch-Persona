@@ -4,7 +4,7 @@ import { z } from "zod";
 import { streamText } from "@/lib/ai/generate";
 import { MAX_MESSAGE_CHARS, trimMessages } from "@/lib/chat";
 import { getPersonaBySlug } from "@/lib/personas";
-import { checkRateLimit } from "@/lib/rateLimit";
+import { checkQuota, recordUsage } from "@/lib/rateLimit";
 import {
   addMessage,
   createSession,
@@ -29,6 +29,12 @@ const Body = z.union([
   }),
 ]);
 
+// The UI is a messaging app; without this some models (gpt-oss especially) answer with headings and **markdown**.
+const CHAT_STYLE = `You are texting the user in a chat app. Write like a message, not a document:
+- Keep it short: 2-5 short paragraphs, or a short list when you are giving steps.
+- Plain text only. No headings, tables or markdown symbols, except **bold** for one or two key words.
+- End with one question that moves their pitch forward.`;
+
 export async function POST(req: NextRequest) {
   const { userId } = await auth();
   if (!userId) return Response.json({ error: "Sign in to chat" }, { status: 401 });
@@ -51,14 +57,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Before writing anything: new messages and regenerations both cost an AI call.
+    const overQuota = await checkQuota(userId);
+    if (overQuota) return Response.json({ error: overQuota }, { status: 429 });
+
     if ("content" in body) {
-      const limit = await checkRateLimit(userId);
-      if (!limit.allowed) {
-        return Response.json(
-          { error: "You've reached the hourly message limit. Try again in a little while." },
-          { status: 429 }
-        );
-      }
       if (body.sessionId) {
         sessionId = body.sessionId;
       } else {
@@ -82,7 +85,7 @@ export async function POST(req: NextRequest) {
   let ai: Awaited<ReturnType<typeof streamText>>;
   try {
     ai = await streamText({
-      messages: [{ role: "system", content: persona.systemPrompt }, ...history],
+      messages: [{ role: "system", content: `${persona.systemPrompt}\n\n${CHAT_STYLE}` }, ...history],
       temperature: 0.7,
       maxTokens: 500,
     });
@@ -120,6 +123,7 @@ export async function POST(req: NextRequest) {
             provider: ai.provider,
             model: ai.model,
           });
+          await recordUsage(userId, "chat", ai.provider, ai.model);
         }
       } catch (error) {
         console.error("[chat] could not save answer:", error);

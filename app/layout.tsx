@@ -43,7 +43,7 @@ export default function RootLayout({
           <Toaster richColors position="top-right" />
           <div className="flex min-h-screen flex-col ">
             <Header />
-            <main className="flex-1 border border-white/10 mx-10">{children}</main>
+            <main className="flex-1 border-y border-white/10 sm:mx-6 sm:border lg:mx-10">{children}</main>
           </div>
         </ClerkProvider>
       </body>
