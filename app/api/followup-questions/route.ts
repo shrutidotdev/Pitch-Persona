@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
-import OpenAI from "openai";
-
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+import { auth } from "@clerk/nextjs/server";
+import { z } from "zod";
+import { generateJSON } from "@/lib/ai/generate";
+import { FollowupSchema } from "@/lib/ai/schemas";
+import { trimMessages } from "@/lib/chat";
+import { getMessages, getOwnedSession } from "@/lib/sessions";
 
 const FOLLOWUP_PROMPT = `You are a helpful pitch coach. Based on the conversation so far, generate 3 insightful follow-up questions the user might want to ask next.
 
@@ -20,55 +23,40 @@ Rules:
 - Each should explore a different angle
 - No preamble, just valid JSON`;
 
-interface ChatMessage {
-  role: "user" | "assistant";
-  content: string;
-}
+const Body = z.object({ sessionId: z.uuid() });
 
 export async function POST(req: NextRequest) {
+  const { userId } = await auth();
+  if (!userId) return Response.json({ error: "Sign in first" }, { status: 401 });
+
+  const parsed = Body.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return Response.json({ error: "sessionId required" }, { status: 400 });
+
   try {
-    const { messages } = await req.json();
-
-    if (!Array.isArray(messages) || messages.length < 2) {
-      return Response.json(
-        { error: "At least 2 messages required" },
-        { status: 400 }
-      );
+    if (!(await getOwnedSession(parsed.data.sessionId, userId))) {
+      return Response.json({ error: "Conversation not found" }, { status: 404 });
     }
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-3.5-turbo",
-      messages: [
-        { role: "system", content: FOLLOWUP_PROMPT },
-        ...messages.map((m: ChatMessage) => ({
-          role: m.role,
-          content: m.content,
-        })),
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.8,
-      max_tokens: 200,
-    });
-
-    const content = response.choices[0].message.content;
-    if (!content) {
-      return Response.json(
-        { error: "No response from OpenAI" },
-        { status: 500 }
-      );
+    const messages = trimMessages(await getMessages(parsed.data.sessionId));
+    if (messages.length < 2) {
+      return Response.json({ error: "At least 2 messages required" }, { status: 400 });
     }
 
-    const parsed = JSON.parse(content);
+    const { data } = await generateJSON(
+      {
+        messages: [
+          { role: "system", content: FOLLOWUP_PROMPT },
+          ...messages.map(({ role, content }) => ({ role, content })),
+        ],
+        temperature: 0.8,
+        maxTokens: 200,
+      },
+      FollowupSchema
+    );
 
-    return Response.json({
-      success: true,
-      questions: parsed.questions || [],
-    });
+    return Response.json({ success: true, questions: data.questions });
   } catch (error) {
     console.error("Followup questions error:", error);
-    return Response.json(
-      { error: "Failed to generate questions" },
-      { status: 500 }
-    );
+    return Response.json({ error: "Failed to generate questions" }, { status: 500 });
   }
 }

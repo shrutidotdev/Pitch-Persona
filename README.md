@@ -19,11 +19,16 @@ Practice your startup pitch with AI coaches inspired by iconic leaders — then 
 
 ```
 Browser (ChatInterface)
-  → POST /chat  { persona, messages[] }
-    → lib/personas.ts   (system prompt lookup)
+  → POST /chat  { persona, sessionId, content }      (Clerk auth required)
+    → lib/rateLimit.ts  (30 user messages / hour, counted in Postgres)
+    → lib/sessions.ts   (save user message, load history from Supabase)
     → lib/chat.ts       (trim history to last 20 messages)
-    → OpenAI gpt-3.5-turbo (streaming)
+    → lib/ai/generate.ts → Gemini, falls back to Groq (streaming)
+    → save assistant reply + which provider answered
   ← text/plain stream → UI renders token-by-token
+
+Clerk webhook → /api/webhooks/clerk → users table (upsert)
+Score / follow-ups → lib/ai generateJSON → Zod-validated JSON → scorecards table
 ```
 
 ---
@@ -49,7 +54,8 @@ Browser (ChatInterface)
 
 ```bash
 bun install
-cp env .env        # add your OPENAI_API_KEY
+cp .env.example .env   # fill in Gemini, Groq, Supabase and Clerk keys
+# then run supabase/schema.sql once in Supabase → SQL Editor
 bun dev
 ```
 

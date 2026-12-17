@@ -1,38 +1,23 @@
-// Simple in-memory rate limiting (counts reset every hour)
-// For production, replace with Upstash Redis
+import "server-only";
+import { db } from "@/lib/db";
 
-const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
+const MESSAGES_PER_HOUR = 30;
 
-export async function checkRateLimit(
-  identifier: string,
-  limit: number = 100 // requests per hour
-): Promise<{ allowed: boolean; remaining: number }> {
-  const now = Date.now();
-  const key = `ratelimit:${identifier}`;
-  
-  let record = rateLimitStore.get(key);
-  
-  // Reset if hour has passed
-  if (!record || now > record.resetTime) {
-    record = {
-      count: 0,
-      resetTime: now + 3600000, // 1 hour from now
-    };
-    rateLimitStore.set(key, record);
-  }
-  
-  if (record.count >= limit) {
-    return { allowed: false, remaining: 0 };
-  }
-  
-  record.count++;
-  return { allowed: true, remaining: Math.max(0, limit - record.count) };
-}
+/**
+ * Counts the user's own messages in the last rolling hour, straight from the messages table.
+ * Unlike an in-memory counter this survives restarts and is shared by every serverless instance.
+ * shortcut: "regenerate" adds no user message, so it isn't counted; add a counter if it gets abused.
+ */
+export async function checkRateLimit(userId: string) {
+  const since = new Date(Date.now() - 3_600_000).toISOString();
+  const { count, error } = await db
+    .from("messages")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", userId)
+    .eq("role", "user")
+    .gte("created_at", since);
+  if (error) throw new Error(`rate limit check: ${error.message}`);
 
-export function getRateLimitHeaders(remaining: number) {
-  return {
-    "X-RateLimit-Remaining": remaining.toString(),
-    "X-RateLimit-Limit": "100",
-    "X-RateLimit-Reset": new Date(Date.now() + 3600000).toISOString(),
-  };
+  const used = count ?? 0;
+  return { allowed: used < MESSAGES_PER_HOUR, remaining: Math.max(0, MESSAGES_PER_HOUR - used) };
 }
